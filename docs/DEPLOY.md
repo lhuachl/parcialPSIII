@@ -12,7 +12,7 @@ quality ──► docker-test ──► publish ──► deploy-oci ──► r
 | Rama | Tag Docker | Directorio en la VM | Puerto | Environment |
 |---|---|---|---|---|
 | `dev` | `:dev` + `:sha-<short>` | `/opt/parcial-condo/dev` | 8081 | `dev` |
-| `main` | `:latest` + `:sha-<short>` | `/opt/parcial-condo/prod` | 80 | `production` |
+| `main` | `:latest` + `:sha-<short>` | `/opt/parcial-condo/prod` | 8082 | `production` |
 
 `dev` funciona como staging real: ambos entornos conviven en la misma VM con proyectos Compose distintos.
 
@@ -28,7 +28,7 @@ sudo bash deploy/oci/bootstrap.sh
 El script instala Docker + Compose, crea `/opt/parcial-condo/{dev,prod}` y abre los puertos en el firewall local.
 
 - En la consola de OCI → VCN → Security List → **Add Ingress Rules**:
-  - `0.0.0.0/0` → TCP `80`
+  - `0.0.0.0/0` → TCP `8082`
   - `0.0.0.0/0` → TCP `8081`
   - (opcional, solo tu IP) TCP `22`
 
@@ -87,16 +87,16 @@ También queda la URL del entorno en la pestaña *Environments* del repo.
 ```bash
 cd /opt/parcial-condo/prod
 cat compose.yaml
-IMAGE=<usuario>/parcial-condo TAG=latest APP_PORT=80 \
+IMAGE=<usuario>/parcial-condo TAG=latest APP_PORT=8082 \
   docker compose -p parcial-condo-prod ps
-IMAGE=<usuario>/parcial-condo TAG=latest APP_PORT=80 \
+IMAGE=<usuario>/parcial-condo TAG=latest APP_PORT=8082 \
   docker compose -p parcial-condo-prod logs -f
 ```
 
 Rollback a un commit anterior:
 
 ```bash
-IMAGE=<usuario>/parcial-condo TAG=sha-<short> APP_PORT=80 \
+IMAGE=<usuario>/parcial-condo TAG=sha-<short> APP_PORT=8082 \
   docker compose -p parcial-condo-prod up -d
 ```
 

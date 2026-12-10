@@ -43,7 +43,7 @@ El contenedor expone `/healthz` y usa un `HEALTHCHECK` propio.
 1. **quality**: lint + build con pnpm.
 2. **docker-test**: construye la imagen, la levanta con Compose y corre `scripts/smoke-test.sh`.
 3. **publish**: publica en Docker Hub multi-arch (`linux/amd64,linux/arm64`) con tags `dev`/`latest`/`sha-<short>`.
-4. **deploy-oci**: despliega por SSH en la VM OCI (`dev` → `:8081`, `main` → `:80`).
+4. **deploy-oci**: despliega por SSH en la VM OCI (`dev` → `:8081`, `main` → `:8082`).
 5. **release**: en `main`, crea un Release con el reporte.
 
 El resultado (incluida la **IP pública** y el healthcheck) queda en el Step Summary, como artifact `deployment-report` y como Release en `main`.

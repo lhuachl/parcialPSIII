@@ -130,7 +130,7 @@ jobs:
     env:
       DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
       DEPLOY_TAG: ${{ github.ref == 'refs/heads/main' && 'latest' || 'dev' }}
-      DEPLOY_PORT: ${{ github.ref == 'refs/heads/main' && '80' || '8081' }}
+      DEPLOY_PORT: ${{ github.ref == 'refs/heads/main' && '8082' || '8081' }}
       DEPLOY_DIR: ${{ github.ref == 'refs/heads/main' && '/opt/parcial-condo/prod' || '/opt/parcial-condo/dev' }}
       COMPOSE_PROJECT: ${{ github.ref == 'refs/heads/main' && 'parcial-condo-prod' || 'parcial-condo-dev' }}
       PUBLIC_IMAGE: ${{ needs.publish.outputs.image }}

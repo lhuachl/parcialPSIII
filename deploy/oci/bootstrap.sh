@@ -4,7 +4,7 @@
 set -euo pipefail
 
 DEV_PORT="${DEV_PORT:-8081}"
-PROD_PORT="${PROD_PORT:-80}"
+PROD_PORT="${PROD_PORT:-8082}"
 BASE_DIR="${BASE_DIR:-/opt/parcial-condo}"
 TARGET_USER="${SUDO_USER:-root}"
 
