@@ -1,0 +1,266 @@
+name: Pipeline
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Calidad y build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          retention-days: 7
+
+  docker-test:
+    name: Test del contenedor
+    runs-on: ubuntu-latest
+    needs: quality
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Validar compose
+        run: IMAGE=parcial-condo TAG=ci APP_PORT=8080 docker compose config -q
+      - name: Construir imagen
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: parcial-condo:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Levantar con compose
+        run: IMAGE=parcial-condo TAG=ci APP_PORT=8080 docker compose up -d --wait
+      - name: Smoke test
+        run: bash scripts/smoke-test.sh http://localhost:8080
+      - name: Logs del contenedor
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Bajar stack
+        if: always()
+        run: docker compose down -v
+
+  publish:
+    name: Publicar en Docker Hub
+    runs-on: ubuntu-latest
+    needs: [quality, docker-test]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 25
+    env:
+      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/parcial-condo
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: image
+        run: echo "name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=sha,format=short,prefix=sha-
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+      - id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Resumen
+        run: |
+          {
+            echo "### Imagen publicada"
+            echo ""
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo "digest: ${{ steps.build.outputs.digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-oci:
+    name: Desplegar en OCI
+    runs-on: ubuntu-latest
+    needs: publish
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    timeout-minutes: 20
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'production' || 'dev' }}
+      url: ${{ steps.verify.outputs.url }}
+    env:
+      DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+      DEPLOY_TAG: ${{ github.ref == 'refs/heads/main' && 'latest' || 'dev' }}
+      DEPLOY_PORT: ${{ github.ref == 'refs/heads/main' && '80' || '8081' }}
+      DEPLOY_DIR: ${{ github.ref == 'refs/heads/main' && '/opt/parcial-condo/prod' || '/opt/parcial-condo/dev' }}
+      COMPOSE_PROJECT: ${{ github.ref == 'refs/heads/main' && 'parcial-condo-prod' || 'parcial-condo-dev' }}
+      PUBLIC_IMAGE: ${{ needs.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Preparar SSH
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          OCI_SSH_PORT: ${{ secrets.OCI_SSH_PORT || '22' }}
+          OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "${OCI_SSH_KEY}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "${OCI_SSH_PORT}" -H "${OCI_HOST}" >> ~/.ssh/known_hosts
+      - name: Desplegar
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_SSH_PORT: ${{ secrets.OCI_SSH_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          SSH=(ssh -i ~/.ssh/deploy_key -p "${OCI_SSH_PORT}" -o StrictHostKeyChecking=yes)
+          "${SSH[@]}" "${OCI_USER}@${OCI_HOST}" "mkdir -p '${DEPLOY_DIR}'"
+          scp -i ~/.ssh/deploy_key -P "${OCI_SSH_PORT}" compose.yaml "${OCI_USER}@${OCI_HOST}:${DEPLOY_DIR}/compose.yaml"
+          "${SSH[@]}" "${OCI_USER}@${OCI_HOST}" \
+            "cd '${DEPLOY_DIR}' && export IMAGE='${PUBLIC_IMAGE}' TAG='${DEPLOY_TAG}' APP_PORT='${DEPLOY_PORT}' && docker compose -p '${COMPOSE_PROJECT}' pull && docker compose -p '${COMPOSE_PROJECT}' up -d --remove-orphans && docker compose -p '${COMPOSE_PROJECT}' ps"
+          "${SSH[@]}" "${OCI_USER}@${OCI_HOST}" "docker image prune -f"
+      - name: Verificar despliegue
+        id: verify
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_SSH_PORT: ${{ secrets.OCI_SSH_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          BASE_URL="http://${OCI_HOST}:${DEPLOY_PORT}"
+          HEALTH="failed"
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 5 "${BASE_URL}/healthz" >/dev/null 2>&1; then
+              HEALTH="ok"
+              break
+            fi
+            sleep 2
+          done
+          if [[ "${HEALTH}" != "ok" ]]; then
+            echo "Healthcheck falló en ${BASE_URL}"
+            exit 1
+          fi
+          LATENCY="$(curl -s -o /dev/null -w '%{time_total}' --max-time 5 "${BASE_URL}/healthz")"
+          PUBLIC_IP="$(ssh -i ~/.ssh/deploy_key -p "${OCI_SSH_PORT}" -o StrictHostKeyChecking=yes "${OCI_USER}@${OCI_HOST}" "curl -s --max-time 5 https://ifconfig.me || true" 2>/dev/null || true)"
+          PUBLIC_IP="${PUBLIC_IP:-${OCI_HOST}}"
+          echo "url=${BASE_URL}" >> "$GITHUB_OUTPUT"
+          echo "public_ip=${PUBLIC_IP}" >> "$GITHUB_OUTPUT"
+          echo "latency=${LATENCY}" >> "$GITHUB_OUTPUT"
+      - name: Generar reporte
+        if: always()
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          JOB_STATUS: ${{ job.status }}
+          REPORT_URL: ${{ steps.verify.outputs.url }}
+          REPORT_IP: ${{ steps.verify.outputs.public_ip }}
+          REPORT_LATENCY: ${{ steps.verify.outputs.latency }}
+          IMAGE_DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p deployment-report
+          IP="${REPORT_IP:-${OCI_HOST:-desconocida}}"
+          URL="${REPORT_URL:-http://${IP}:${DEPLOY_PORT}}"
+          LATENCY="${REPORT_LATENCY:--}"
+          cat > deployment-report/report.md <<EOF
+          # Reporte de despliegue
+
+          | Campo | Valor |
+          |---|---|
+          | Estado | **${JOB_STATUS}** |
+          | Entorno | ${DEPLOY_ENV} |
+          | Rama | ${GITHUB_REF_NAME} |
+          | Commit | ${GITHUB_SHA} |
+          | Imagen | ${PUBLIC_IMAGE}:${DEPLOY_TAG} |
+          | Digest | ${IMAGE_DIGEST} |
+          | IP pública | ${IP} |
+          | URL | ${URL} |
+          | Healthcheck | ${JOB_STATUS} (${LATENCY}s) |
+          | Ejecución | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |
+
+          _Generado por GitHub Actions el $(date -u '+%Y-%m-%d %H:%M:%S UTC')_
+          EOF
+          cat > deployment-report/report.json <<EOF
+          {
+            "status": "${JOB_STATUS}",
+            "environment": "${DEPLOY_ENV}",
+            "branch": "${GITHUB_REF_NAME}",
+            "commit": "${GITHUB_SHA}",
+            "image": "${PUBLIC_IMAGE}:${DEPLOY_TAG}",
+            "digest": "${IMAGE_DIGEST}",
+            "public_ip": "${IP}",
+            "url": "${URL}",
+            "health": "${JOB_STATUS}",
+            "latency_seconds": "${LATENCY}",
+            "run_url": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          }
+          EOF
+          cat deployment-report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: deployment-report
+          path: deployment-report
+          retention-days: 30
+
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    needs: [publish, deploy-oci]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: deployment-report
+          path: deployment-report
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="v$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}"
+          gh release create "${TAG}" deployment-report/report.md \
+            --title "Despliegue ${TAG}" \
+            --notes-file deployment-report/report.md
