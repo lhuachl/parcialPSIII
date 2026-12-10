@@ -133,7 +133,7 @@ jobs:
       DEPLOY_PORT: ${{ github.ref == 'refs/heads/main' && '8082' || '8081' }}
       DEPLOY_DIR: ${{ github.ref == 'refs/heads/main' && '/opt/parcial-condo/prod' || '/opt/parcial-condo/dev' }}
       COMPOSE_PROJECT: ${{ github.ref == 'refs/heads/main' && 'parcial-condo-prod' || 'parcial-condo-dev' }}
-      PUBLIC_IMAGE: ${{ needs.publish.outputs.image }}
+      PUBLIC_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/parcial-condo
     steps:
       - uses: actions/checkout@v7
       - name: Preparar SSH
@@ -154,6 +154,7 @@ jobs:
           OCI_SSH_PORT: ${{ secrets.OCI_SSH_PORT || '22' }}
         run: |
           set -euo pipefail
+          echo "Desplegando ${PUBLIC_IMAGE}:${DEPLOY_TAG} en ${OCI_HOST}:${DEPLOY_PORT} (${DEPLOY_DIR})"
           SSH=(ssh -i ~/.ssh/deploy_key -p "${OCI_SSH_PORT}" -o StrictHostKeyChecking=yes)
           "${SSH[@]}" "${OCI_USER}@${OCI_HOST}" "mkdir -p '${DEPLOY_DIR}'"
           scp -i ~/.ssh/deploy_key -P "${OCI_SSH_PORT}" compose.yaml "${OCI_USER}@${OCI_HOST}:${DEPLOY_DIR}/compose.yaml"
@@ -202,6 +203,7 @@ jobs:
           IP="${REPORT_IP:-${OCI_HOST:-desconocida}}"
           URL="${REPORT_URL:-http://${IP}:${DEPLOY_PORT}}"
           LATENCY="${REPORT_LATENCY:--}"
+          DIGEST="${IMAGE_DIGEST:--}"
           cat > deployment-report/report.md <<EOF
           # Reporte de despliegue
 
@@ -212,7 +214,7 @@ jobs:
           | Rama | ${GITHUB_REF_NAME} |
           | Commit | ${GITHUB_SHA} |
           | Imagen | ${PUBLIC_IMAGE}:${DEPLOY_TAG} |
-          | Digest | ${IMAGE_DIGEST} |
+          | Digest | ${DIGEST} |
           | IP pública | ${IP} |
           | URL | ${URL} |
           | Healthcheck | ${JOB_STATUS} (${LATENCY}s) |
@@ -227,7 +229,7 @@ jobs:
             "branch": "${GITHUB_REF_NAME}",
             "commit": "${GITHUB_SHA}",
             "image": "${PUBLIC_IMAGE}:${DEPLOY_TAG}",
-            "digest": "${IMAGE_DIGEST}",
+            "digest": "${DIGEST}",
             "public_ip": "${IP}",
             "url": "${URL}",
             "health": "${JOB_STATUS}",
